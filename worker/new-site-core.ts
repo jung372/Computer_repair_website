@@ -13,7 +13,7 @@ import {
 } from "../data/admin-request-repository";
 import { listAssignmentOptions, listStaffSlots } from "../data/staff-slot-repository";
 import { getSettlementFilterOptions, getSettlementReport } from "../data/settlement-repository";
-import { getProfitShareReport } from "../data/profit-share-repository";
+import { getAnalyticsOperations, getProfitShareReport } from "../data/profit-share-repository";
 import {
   listAllBlogPosts,
   listPublishedBlogPosts,
@@ -464,6 +464,44 @@ async function settlements(request: Request) {
   return success({ ...report, filterOptions, user: admin });
 }
 
+async function analyticsOperations(request: Request) {
+  const verifier = getRuntimeString("ANALYTICS_OPERATIONS_KEY_HASH");
+  const match = /^Bearer ([a-f0-9]{64})$/.exec(request.headers.get("authorization") ?? "");
+  if (!match || !/^[a-f0-9]{64}$/.test(verifier)) {
+    throw new CoreHttpError("AUTH_REQUIRED", 401, "정산 연동 인증이 필요합니다.");
+  }
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(match[1]));
+  const actual = new Uint8Array(bytes);
+  const expected = Uint8Array.from(verifier.match(/../g)!, chunk => Number.parseInt(chunk, 16));
+  let difference = 0;
+  for (let index = 0; index < expected.length; index++) difference |= expected[index] ^ actual[index];
+  if (difference !== 0) throw new CoreHttpError("AUTH_REQUIRED", 401, "정산 연동 인증이 필요합니다.");
+
+  const query = new URL(request.url).searchParams;
+  const from = query.get("from") ?? "", to = query.get("to") ?? "";
+  const valid = (date: string) => /^20\d\d-\d\d-\d\d$/.test(date) && Number.isFinite(Date.parse(date))
+    && new Date(date).toISOString().slice(0, 10) === date;
+  if (!valid(from) || !valid(to) || from > to || Date.parse(to) - Date.parse(from) > 70 * 86400000) {
+    throw new CoreHttpError("INVALID_REQUEST", 400, "정산 조회 기간을 확인해 주세요.");
+  }
+  const rawCursor = query.get("cursor");
+  const cursor = rawCursor == null ? null : /^([a-f0-9]{64})\.(\d{1,4})$/.exec(rawCursor);
+  const prior = query.get("asOf");
+  if ((rawCursor != null && !cursor) || (cursor && (!prior || Math.abs(Date.now() - Date.parse(prior)) > 120000 ||
+      !/^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(prior)))) {
+    throw new CoreHttpError("INVALID_REQUEST", 400, "정산 조회를 처음부터 다시 시작해 주세요.");
+  }
+  const asOf = cursor ? prior : new Date().toISOString();
+  const snapshot = await getAnalyticsOperations(from, to, verifier);
+  const offset = cursor ? Number(cursor[2]) : 0;
+  if (!snapshot || (cursor && (cursor[1] !== snapshot.fingerprint || offset < 1 || offset >= snapshot.records.length))) {
+    throw new CoreHttpError("INVALID_REQUEST", 409, "정산 자료가 갱신되었습니다. 다시 조회해 주세요.");
+  }
+  const page = snapshot.records.slice(offset, offset + 250);
+  const next = offset + page.length;
+  return success({ records: page, asOf, nextCursor: next < snapshot.records.length ? snapshot.fingerprint + "." + next : null });
+}
+
 async function profitShares(request: Request) {
   const admin = await requireAdmin(request);
   if (admin.role !== "OWNER") throw new CoreHttpError("FORBIDDEN", 403, "운영자 권한이 필요합니다.");
@@ -692,6 +730,7 @@ async function route(request: Request, bindings: Env): Promise<Response> {
   if (method === "GET" && path === "/v1/admin/integrations/vox") return adminVoxStatus(request);
   if (method === "GET" && path === "/v1/admin/settlements") return settlements(request);
   if (method === "GET" && path === "/v1/admin/profit-shares") return profitShares(request);
+  if (method === "GET" && path === "/v1/analytics/operations") return analyticsOperations(request);
   if (method === "GET" && path === "/v1/admin/blog/posts") {
     const admin = await requireAdmin(request);
     if (admin.role !== "OWNER") throw new CoreHttpError("FORBIDDEN", 403, "운영자 권한이 필요합니다.");

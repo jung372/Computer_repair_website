@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { webcrypto } from "node:crypto";
+import { createHash, webcrypto } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
 
@@ -10,6 +10,7 @@ const CORE_NAME = "legacy-core";
 const EDGE_NAME = "fixture-edge";
 const VOX_SECRET = "fixture-vox-secret-with-sufficient-entropy";
 const VOX_AGENT = "fixture-agent";
+const ANALYTICS_KEY = "a".repeat(64);
 
 function bundleModules() {
   const entry = fileURLToPath(new URL("../dist/server/index.js", import.meta.url));
@@ -43,6 +44,7 @@ async function createFixture() {
         queueProducers: { MARKETING_JOBS: "fixture-marketing-jobs" },
         bindings: {
           NEW_CORE_ENABLED: "true",
+          ANALYTICS_OPERATIONS_KEY_HASH: createHash("sha256").update(ANALYTICS_KEY).digest("hex"),
           NEW_SITE_VOX_PROCESSING_ENABLED: "true",
           VOX_WEBHOOK_ENABLED: "true",
           LEGACY_VOX_PUBLIC_ENABLED: "true",
@@ -272,6 +274,20 @@ test("settlements reuse request provenance and apply site/receipt filters to sco
     assert.equal((await edge.fetch(profitUrl, { headers: { cookie: staffCookie } })).status, 403);
     assert.equal((await edge.fetch(profitUrl)).status, 401);
     assert.equal((await edge.fetch("https://fixture.test/v1/admin/profit-shares?from=2026-10-31&to=2026-10-01", { headers: { cookie: ownerCookie } })).status, 400);
+    const exportUrl = "https://fixture.test/v1/analytics/operations?from=2026-10-01&to=2026-10-31";
+    assert.equal((await edge.fetch(exportUrl, { headers: { cookie: ownerCookie } })).status, 401);
+    const headers = { authorization: "Bearer " + ANALYTICS_KEY };
+    const exported = await edge.fetch(exportUrl, { headers });
+    assert.equal(exported.status, 200);
+    assert.match(exported.headers.get("cache-control"), /no-store/);
+    const { data } = await exported.json();
+    assert.ok(data.records.length > 0);
+    assert.equal(data.nextCursor, null);
+    for (const entry of data.records) {
+      assert.match(entry.id, /^[a-f0-9]{64}$/);
+      assert.ok(!["phone", "customerName", "publicId", "address1", "assignee"].some(field => field in entry));
+    }
+    assert.equal((await edge.fetch(exportUrl.replace("2026-10-31", "2026-10-32"), { headers })).status, 400);
     await db.prepare("UPDATE request_operations SET receipt_type = '온라인접수' WHERE request_id = 'unknown-other'").run();
     const pendingProfit = (await (await edge.fetch(profitUrl, { headers: { cookie: ownerCookie } })).json()).data;
     assert.equal(pendingProfit.totals.pendingCount, 1);

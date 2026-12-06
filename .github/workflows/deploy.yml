@@ -94,3 +94,7 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           command: deploy
+          secrets: |
+            ANALYTICS_OPERATIONS_KEY_HASH
+        env:
+          ANALYTICS_OPERATIONS_KEY_HASH: ${{ secrets.ANALYTICS_OPERATIONS_KEY_HASH }}
