@@ -16,6 +16,7 @@ import { getSettlementFilterOptions, getSettlementReport } from "../data/settlem
 import { getAnalyticsOperations, getProfitShareReport } from "../data/profit-share-repository";
 import {
   listAllBlogPosts,
+  listPublishedAreaPostCandidates,
   listPublishedBlogPosts,
   setBlogPostVisibility,
   upsertPublishedBlogPost,
@@ -23,6 +24,7 @@ import {
   recordBlogSyncFailure,
   recordBlogSyncSuccess,
 } from "../data/blog-post-repository";
+import { MARKETING_DISTRICTS } from "../lib/marketing/job-contract";
 import { listStatusHistory } from "../data/request-repository";
 import {
   NEW_SITE_ADMIN_SESSION_COOKIE,
@@ -684,6 +686,12 @@ async function route(request: Request, bindings: Env): Promise<Response> {
   const path = url.pathname;
   if (method === "GET" && path === "/v1/blog/posts") {
     return publicBlogPosts(request);
+  }
+  if (method === "GET" && path === "/v1/blog/area-posts") {
+    const district = MARKETING_DISTRICTS.find((name) => name === url.searchParams.get("district"));
+    if (!district) return failure("INVALID_REQUEST", "서비스 지역을 확인해 주세요.", 400);
+    const blogId = getRuntimeString("NEXT_PUBLIC_NAVER_BLOG_ID") || "combaksa_repair";
+    return success({ posts: await listPublishedAreaPostCandidates(blogId, district) });
   }
   if (method === "POST" && path === "/v1/requests") return createRequest(request);
   if (method === "POST" && path === "/v1/customer/session") return createCustomerSession(request);

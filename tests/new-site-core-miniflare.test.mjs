@@ -355,6 +355,48 @@ async function signedVoxRequest(target, url, callId) {
   });
 }
 
+test("area blog candidates are selected before the recent limit and exclude hidden records", async () => {
+  const { mf, db, edge } = await createFixture();
+  try {
+    const fixture = (id, overrides = {}) => ({
+      schemaVersion: 1,
+      postUrl: `https://blog.naver.com/combaksa_repair/${id}`,
+      title: "가상 광진구 수리일지",
+      contentType: "repair_diary",
+      district: "광진구",
+      publishedAt: "2026-09-20T00:00:00.000Z",
+      ...overrides,
+    });
+    const local = fixture("224000000001", {
+      title: "[남양주] 가상 노트북 수리 사례",
+      excerpt: "테스트용 수리 결과를 확인했습니다.",
+      contentType: "recommended",
+      district: "",
+      publishedAt: "2026-09-17T00:00:00.000Z",
+    });
+    const tagged = fixture("224000000002", {
+      title: "가상 노트북 수리 기록", district: "경기도 남양주시 다산동", publishedAt: "2026-09-16T00:00:00.000Z",
+    });
+    const hidden = fixture("224000000003", { district: "남양주시" });
+    const newer = Array.from({ length: 12 }, (_, i) => fixture(String(224000000010 + i)));
+    const ingest = await post(edge, "/v1/blog/rss", { posts: [local, tagged, hidden, ...newer] });
+    assert.equal(ingest.status, 200, await ingest.clone().text());
+    await db.prepare("UPDATE blog_posts SET visibility = 'HIDDEN' WHERE post_id = ?").bind("224000000003").run();
+    const recent = await edge.fetch("https://fixture.test/v1/blog/posts?limit=12");
+    assert.equal(recent.status, 200);
+    assert.deepEqual((await recent.json()).data.posts.map((row) => row.postUrl).sort(), newer.map((row) => row.postUrl).sort());
+
+    const path = `https://fixture.test/v1/blog/area-posts?district=${encodeURIComponent("남양주시")}`;
+    const regional = await edge.fetch(path);
+    assert.equal(regional.status, 200);
+    assert.match(regional.headers.get("cache-control"), /no-store/);
+    assert.deepEqual((await regional.json()).data.posts.map((row) => row.postUrl), [local.postUrl, tagged.postUrl]);
+    assert.equal((await edge.fetch("https://fixture.test/v1/blog/area-posts?district=unknown")).status, 400);
+  } finally {
+    await mf.dispose();
+  }
+});
+
 test("bundled named entrypoint atomically handles parallel replay, conflict, and distinct same-phone requests", async () => {
   const { mf, db, edge } = await createFixture();
   try {

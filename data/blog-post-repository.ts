@@ -19,6 +19,9 @@ type RawBlogPost = {
 };
 
 const publicBlogListCache = new PublicListCache<BlogPostRow[]>();
+type PublicAreaPost = Pick<BlogPostRow, "id" | "title" | "excerpt" | "contentType" | "district" | "postUrl" |
+  "publishedAt" | "blogId" | "postId" | "visibility" | "thumbnailUrl">;
+const publicAreaPostCache = new PublicListCache<PublicAreaPost[]>({ freshMs: 60_000, staleMs: 60_000 });
 
 function parseJsonArray<T>(value: string): T[] {
   try {
@@ -73,6 +76,7 @@ export async function upsertPublishedBlogPost(
       post.article, JSON.stringify(post.sources), JSON.stringify(post.evidenceCards), post.canonicalUrl,
       source, now).run();
   publicBlogListCache.clear();
+  publicAreaPostCache.clear();
 }
 
 export async function listAllBlogPosts(limit = 100): Promise<BlogPostRow[]> {
@@ -91,7 +95,10 @@ export async function setBlogPostVisibility(
   const result = await getD1().prepare(`
     UPDATE blog_posts SET visibility = ?, synced_at = ? WHERE id = ?
   `).bind(visibility, new Date().toISOString(), id).run();
-  if (result.meta.changes === 1) publicBlogListCache.clear();
+  if (result.meta.changes === 1) {
+    publicBlogListCache.clear();
+    publicAreaPostCache.clear();
+  }
   return result.meta.changes === 1;
 }
 
@@ -144,6 +151,25 @@ export async function listPublishedBlogPosts(limit = 3): Promise<BlogPostRow[]> 
       WHERE visibility = 'PUBLISHED' ORDER BY published_at DESC LIMIT ?`)
       .bind(boundedLimit).all<RawBlogPost>();
     return rows.results.map(mapPost);
+  });
+}
+
+export async function listPublishedAreaPostCandidates(blogId: string, district: string): Promise<PublicAreaPost[]> {
+  // Match the city stem so both 남양주 and 남양주시 reach the Web's local-case checks.
+  const searchName = district.replace(/시$/, "");
+  return publicAreaPostCache.get(`${blogId}:${district}`, async () => {
+    await ensureDatabase();
+    const rows = await getD1().prepare(`SELECT id, title, excerpt, content_type AS contentType, district, visibility,
+      post_url AS postUrl, published_at AS publishedAt, blog_id AS blogId, post_id AS postId, thumbnail_url AS thumbnailUrl
+      FROM blog_posts
+      WHERE visibility = 'PUBLISHED' AND blog_id = ?
+      AND (
+        (content_type = 'repair_diary' AND instr(district, ?) > 0)
+        OR (content_type IN ('repair_diary', 'recommended', 'symptom_guide') AND trim(district) = '' AND instr(title, ?) > 0)
+      )
+      ORDER BY published_at DESC, id DESC LIMIT 60`)
+      .bind(blogId, searchName, searchName).all<PublicAreaPost>();
+    return rows.results;
   });
 }
 
